@@ -2,74 +2,81 @@ name: Lint and build
 on:
   push:
     branches:
-    - main
+      - main
     tags:
-    - 'v*'
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    defaults:
+      run:
+        shell: bash
     steps:
-    - name: Install libcurl4-openssl-dev, libpam0g-dev, dpkg-dev
-      run: sudo apt install libcurl4-openssl-dev libpam0g-dev dpkg-dev
-    - name: Checkout
-      uses: actions/checkout@v2
-    - name: Setup cache
-      uses: actions/cache@v2
-      with:
-        path: |
-          ~/.cargo/bin/
-          ~/.cargo/registry/index/
-          ~/.cargo/registry/cache/
-          ~/.cargo/git/db/
-          ~/.cargo/.crates.toml
-          ~/.cargo/.crates2.json
-          target/
-        key: ${{ runner.os }}-cargo-2-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-cargo-2-
-    - name: Setup Rust toolchain
-      uses: actions-rs/toolchain@v1
-      with:
-        profile: minimal
-        toolchain: stable
-        components: clippy
-        override: true
-    - name: Install cargo-deb
-      uses: actions-rs/cargo@v1
-      with:
-        command: install
-        args: cargo-deb
-    - name: Run cargo clippy
-      uses: actions-rs/cargo@v1
-      with:
-        command: clippy
-        args: -- -D clippy::all
-    - name: Run cargo build
-      uses: actions-rs/cargo@v1
-      with:
-        command: build
-        args: --release
-    - name: Run cargo deb
-      uses: actions-rs/cargo@v1
-      with:
-        command: deb
-        args: --no-build
-    - name: Copy build artifact
-      run: cp target/release/libpam_bacchus.so pam_bacchus.so
-    - name: Upload build artifact (lib)
-      uses: actions/upload-artifact@v2
-      with:
-        name: lib
-        path: pam_bacchus.so
-    - name: Upload build artifact (deb)
-      uses: actions/upload-artifact@v2
-      with:
-        name: deb
-        path: target/debian/*.deb
-    - name: Create release
-      uses: softprops/action-gh-release@v1
-      if: startsWith(github.ref, 'refs/tags/')
-      with:
-        files: |
-          pam_bacchus.so
-          target/debian/*.deb
+      - name: Install Ubuntu build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl dpkg-dev git libcurl4-openssl-dev \
+            libpam0g-dev pkg-config rustup
+      - uses: actions/checkout@v7.0.1
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain
+      - name: Lint
+        run: cargo clippy --locked -- -D clippy::all
+      - name: Build
+        run: cargo build --locked --release
+      - name: Install cargo-deb with patched dependencies
+        run: |
+          tool_dir=$(mktemp -d)
+          curl --fail --silent --show-error --location \
+            https://static.crates.io/crates/cargo-deb/cargo-deb-3.8.0.crate \
+            --output "$tool_dir/cargo-deb.crate"
+          printf '%s  %s\n' 201780f7056812fe4d8078b2772c1a222c56fa924cd2aafa1aaf74ff2777e188 \
+            "$tool_dir/cargo-deb.crate" | sha256sum --check
+          tar -xzf "$tool_dir/cargo-deb.crate" -C "$tool_dir"
+          cargo update --manifest-path "$tool_dir/cargo-deb-3.8.0/Cargo.toml" -p serde --precise 1.0.230
+          cargo update --manifest-path "$tool_dir/cargo-deb-3.8.0/Cargo.toml" -p serde_json --precise 1.0.157
+          cargo update --manifest-path "$tool_dir/cargo-deb-3.8.0/Cargo.toml" -p rustix --precise 1.1.6
+          cargo install --locked --path "$tool_dir/cargo-deb-3.8.0"
+      - name: Package for Ubuntu 26.04
+        run: |
+          "$HOME/.cargo/bin/cargo-deb" deb --no-build --deb-revision '1+ubuntu26.04.4'
+          dpkg-deb --field target/debian/*.deb Depends | grep -E '(^|, )libcurl4t64([ ,]|$)'
+          dpkg-deb --fsys-tarfile target/debian/*.deb | tar --numeric-owner -tvf - | awk '
+            $2 == "0/0" && $NF == "./lib/x86_64-linux-gnu/security/pam_bacchus.so" { module = 1 }
+            $2 == "0/0" && $NF == "./usr/share/pam-configs/bacchus" { profile = 1 }
+            END { exit !(module && profile) }
+          '
+          cp target/release/libpam_bacchus.so pam_bacchus.so
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ubuntu-26.04-amd64
+          path: |
+            pam_bacchus.so
+            target/debian/*.deb
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: ubuntu-26.04-amd64
+      - uses: softprops/action-gh-release@v3.0.5
+        with:
+          files: |
+            pam_bacchus.so
+            target/debian/*.deb
+          fail_on_unmatched_files: true

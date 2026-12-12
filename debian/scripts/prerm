@@ -1,6 +1,8 @@
 #!/bin/sh
 set -e
 
-pam-auth-update --package --remove bacchus
+case "$1" in
+    remove) pam-auth-update --package --remove bacchus ;;
+esac
 
 #DEBHELPER#
