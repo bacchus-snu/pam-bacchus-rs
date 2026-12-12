@@ -1,7 +1,6 @@
+use nonstick::ErrorCode;
 use std::ffi::{CStr, OsStr};
 use std::os::unix::ffi::OsStrExt;
-
-use crate::pam::AuthenticateError;
 
 #[derive(Debug)]
 pub struct Params<'a> {
@@ -11,7 +10,7 @@ pub struct Params<'a> {
 }
 
 impl<'a> Params<'a> {
-    pub fn from_args(args: &[&'a CStr]) -> Result<Self, AuthenticateError> {
+    pub fn from_args(args: &[&'a CStr]) -> nonstick::Result<Self> {
         let mut login_endpoint = None;
         let mut socket_path = OsStr::from_bytes(b"/run/bacchus-sign.sock");
         let mut publickey_only = false;
@@ -19,8 +18,8 @@ impl<'a> Params<'a> {
             let b = arg.to_bytes();
             if b.len() >= 4 && &b[..4] == b"url=" {
                 login_endpoint = Some(&arg[4..]);
-            } else if b.len() >= 4 && &b[..4] == b"sock=" {
-                socket_path = OsStr::from_bytes(&b[4..]);
+            } else if let Some(path) = b.strip_prefix(b"sock=") {
+                socket_path = OsStr::from_bytes(path);
             } else if b == b"publickey_only" {
                 publickey_only = true;
             }
@@ -29,11 +28,11 @@ impl<'a> Params<'a> {
         let login_endpoint = match login_endpoint {
             Some(ep) => ep.to_str().map_err(|_| {
                 error!("Failed to parse arguments: login endpoint is not in UTF-8");
-                AuthenticateError::AuthInfoUnavailable
+                ErrorCode::AuthInfoUnavailable
             })?,
             None => {
                 error!("Login endpoint not set");
-                return Err(AuthenticateError::AuthInfoUnavailable);
+                return Err(ErrorCode::AuthInfoUnavailable);
             }
         };
         Ok(Self {
