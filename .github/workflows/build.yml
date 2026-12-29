@@ -48,7 +48,7 @@ jobs:
           cargo install --locked --path "$tool_dir/cargo-deb-3.8.0"
       - name: Package for Ubuntu 26.04
         run: |
-          "$HOME/.cargo/bin/cargo-deb" deb --no-build --deb-revision '1+ubuntu26.04.4'
+          "$HOME/.cargo/bin/cargo-deb" deb --no-build --deb-revision '1+ubuntu26.04.1'
           dpkg-deb --field target/debian/*.deb Depends | grep -E '(^|, )libcurl4t64([ ,]|$)'
           dpkg-deb --fsys-tarfile target/debian/*.deb | tar --numeric-owner -tvf - | awk '
             $2 == "0/0" && $NF == "./lib/x86_64-linux-gnu/security/pam_bacchus.so" { module = 1 }

@@ -12,16 +12,26 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
+mod home;
 mod params;
+mod policy;
 mod signing;
 
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_ANSWER_BYTES: usize = 64 * 1024;
 
 #[derive(serde::Serialize)]
 struct AuthPayload<'a> {
     username: &'a str,
     password: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authorization: Option<&'static str>,
+}
+
+#[derive(serde::Deserialize)]
+struct AuthAnswer {
+    groups: Vec<String>,
 }
 
 struct BacchusPam;
@@ -66,6 +76,10 @@ fn authenticate(
     args: &[&CStr],
 ) -> nonstick::Result<()> {
     let params = params::Params::from_args(args)?;
+    let policy = policy::Policy::load(params.policy_path()).map_err(|e| {
+        error!("Failed to read {}: {}", params.policy_path().display(), e);
+        ErrorCode::AuthInfoUnavailable
+    })?;
     let username = handle.username(None).map_err(|e| {
         error!("Failed to get username: {}", e);
         ErrorCode::AuthenticationError
@@ -89,9 +103,13 @@ fn authenticate(
         return Err(ErrorCode::AuthenticationError);
     }
 
-    let payload = AuthPayload { username, password };
+    let payload = AuthPayload {
+        username,
+        password,
+        authorization: policy.host_decides().then_some("host"),
+    };
     // A JSON escape uses at most six bytes per input byte.
-    let capacity = (username.len() + password.len()) * 6 + 32;
+    let capacity = (username.len() + password.len()) * 6 + 64;
     let mut body = Zeroizing::new(Vec::with_capacity(capacity));
     serde_json::to_writer(&mut *body, &payload).map_err(|e| {
         error!("Failed to serialize auth payload: {}", e);
@@ -151,11 +169,22 @@ fn authenticate(
     }
     curl_handle.http_headers(headers).unwrap();
 
+    let mut answer = Vec::new();
     {
         let mut body = body.as_slice();
         let mut transfer = curl_handle.transfer();
         transfer
             .read_function(|buffer| body.read(buffer).map_err(|_| curl::easy::ReadError::Abort))
+            .and_then(|_| {
+                // Taking fewer bytes than offered ends the transfer with an error.
+                transfer.write_function(|data| {
+                    if answer.len() + data.len() > MAX_ANSWER_BYTES {
+                        return Ok(0);
+                    }
+                    answer.extend_from_slice(data);
+                    Ok(data.len())
+                })
+            })
             .and_then(|_| transfer.perform())
             .map_err(|e| {
                 error!("Failed to send request: {}", e);
@@ -169,8 +198,20 @@ fn authenticate(
             "Authentication failed for user {}: status code {}",
             username, status
         );
-        Err(ErrorCode::AuthenticationError)
-    } else {
-        Ok(())
+        return Err(ErrorCode::AuthenticationError);
     }
+
+    if policy.host_decides() {
+        let groups = serde_json::from_slice::<AuthAnswer>(&answer)
+            .ok()
+            .map(|answer| answer.groups);
+        if !policy.admits(home::exists(username), groups.as_deref()) {
+            warn!(
+                "Refusing user {}: no home directory on this host and no group for new accounts",
+                username
+            );
+            return Err(ErrorCode::PermissionDenied);
+        }
+    }
+    Ok(())
 }

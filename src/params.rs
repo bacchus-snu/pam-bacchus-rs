@@ -6,6 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 pub struct Params<'a> {
     login_endpoint: &'a str,
     socket_path: &'a OsStr,
+    policy_path: &'a OsStr,
     publickey_only: bool,
 }
 
@@ -13,6 +14,7 @@ impl<'a> Params<'a> {
     pub fn from_args(args: &[&'a CStr]) -> nonstick::Result<Self> {
         let mut login_endpoint = None;
         let mut socket_path = OsStr::from_bytes(b"/run/bacchus-sign.sock");
+        let mut policy_path = OsStr::from_bytes(b"/etc/security/pam_bacchus.conf");
         let mut publickey_only = false;
         for &arg in args {
             let b = arg.to_bytes();
@@ -20,6 +22,8 @@ impl<'a> Params<'a> {
                 login_endpoint = Some(&arg[4..]);
             } else if let Some(path) = b.strip_prefix(b"sock=") {
                 socket_path = OsStr::from_bytes(path);
+            } else if let Some(path) = b.strip_prefix(b"conf=") {
+                policy_path = OsStr::from_bytes(path);
             } else if b == b"publickey_only" {
                 publickey_only = true;
             }
@@ -38,6 +42,7 @@ impl<'a> Params<'a> {
         Ok(Self {
             login_endpoint,
             socket_path,
+            policy_path,
             publickey_only,
         })
     }
@@ -50,6 +55,11 @@ impl<'a> Params<'a> {
     #[inline(always)]
     pub fn socket_path(&self) -> &std::path::Path {
         self.socket_path.as_ref()
+    }
+
+    #[inline(always)]
+    pub fn policy_path(&self) -> &std::path::Path {
+        self.policy_path.as_ref()
     }
 
     #[inline(always)]

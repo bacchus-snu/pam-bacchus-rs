@@ -1,6 +1,6 @@
 [package]
 name = "pam-bacchus"
-version = "2.0.1"
+version = "2.1.0"
 description = "Linux-PAM module for Bacchus ID"
 repository = "https://github.com/bacchus-snu/pam-bacchus-rs.git"
 readme = "README.md"
@@ -13,6 +13,7 @@ edition = "2021"
 
 [dependencies]
 curl = "0.4.51"
+libc = "0.2"
 log = { version = "0.4.35", features = ["std"] }
 nonstick = "0.1.2"
 serde = { version = "1.0.230", features = ["derive"] }
